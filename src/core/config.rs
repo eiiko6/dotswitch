@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -79,18 +79,42 @@ pub fn load_config(path: &str, verbose: bool) -> std::io::Result<Config> {
     })
 }
 
+/// Recursively follow symlinks to find the actual target path.
+/// If the path is not a symlink, it returns the original path.
+fn resolve_symlink_target(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    while let Ok(target) = fs::read_link(&current) {
+        if target.is_absolute() {
+            current = target;
+        } else if let Some(parent) = current.parent() {
+            current = parent.join(target);
+        } else {
+            current = target;
+        }
+    }
+    current
+}
+
 fn ensure_config_file_exists(path: &str, verbose: bool) {
     let path_obj = Path::new(path);
 
     if !path_obj.exists() {
         if let Some(parent) = path_obj.parent() {
-            if verbose {
-                println!("Creating config file: {}", path_obj.display());
-            }
+            if !parent.as_os_str().is_empty() {
+                // Follow any symlinks to find the real target directory path
+                let resolved_parent = resolve_symlink_target(parent);
 
-            fs::create_dir_all(parent).expect("Failed to create config directory");
+                if verbose {
+                    println!("Creating config directory: {}", resolved_parent.display());
+                }
+
+                fs::create_dir_all(&resolved_parent).expect("Failed to create config directory");
+            }
         }
 
+        if verbose {
+            println!("Creating config file: {}", path_obj.display());
+        }
         fs::File::create(path_obj).expect("Failed to create config file");
     }
 }

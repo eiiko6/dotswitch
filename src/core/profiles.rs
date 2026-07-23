@@ -230,7 +230,7 @@ fn get_entries(dir: &Path, ignored_files: HashSet<&str>) -> Vec<(DirEntry, PathB
     let walker = walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file());
+        .filter(|e| fs::metadata(e.path()).map(|m| m.is_file()).unwrap_or(false));
 
     walker
         .filter_map(|entry| {
