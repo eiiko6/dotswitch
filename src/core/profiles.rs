@@ -30,6 +30,8 @@ pub fn proceed(
 
     match action {
         ProfileAction::Update => {
+            let mut expected: HashSet<PathBuf> = HashSet::new();
+
             for module in modules {
                 if verbose {
                     println!("Updating for module {module}");
@@ -38,13 +40,21 @@ pub fn proceed(
                 let module_path = base.join(module);
                 ensure_exists(module_path.clone())?;
 
-                update_from_dir(
+                expected.extend(update_from_dir(
                     &module_path,
                     config_dir.clone(),
                     ignored_files.clone(),
                     verbose,
-                )?;
+                )?);
             }
+
+            // Only reached if every module linked successfully
+            remove_orphans(
+                &config_dir,
+                Path::new(&config.profiles_path),
+                &expected,
+                verbose,
+            );
 
             for script in config.global_scripts {
                 match execute_script(script, &base.to_string_lossy()) {
@@ -95,6 +105,8 @@ pub fn proceed(
         }
 
         ProfileAction::Preview => {
+            let mut expected: HashSet<PathBuf> = HashSet::new();
+
             for module in modules {
                 if verbose {
                     println!("Previewing for module {module}");
@@ -104,6 +116,16 @@ pub fn proceed(
                 ensure_exists(module_path.clone())?;
 
                 preview_from_dir(&module_path, config_dir.clone(), ignored_files.clone())?;
+
+                expected.extend(
+                    get_entries(&module_path, ignored_files.clone())
+                        .into_iter()
+                        .map(|(_, p)| config_dir.join(p)),
+                );
+            }
+
+            for orphan in find_orphans(&config_dir, Path::new(&config.profiles_path), &expected) {
+                println!("Would remove orphan symlink: {}", orphan.display());
             }
 
             for script in config.global_scripts {
@@ -125,9 +147,11 @@ fn update_from_dir(
     config_dir: PathBuf,
     ignored_files: HashSet<&str>,
     verbose: bool,
-) -> io::Result<()> {
+) -> io::Result<Vec<PathBuf>> {
+    let mut created = Vec::new();
+
     if !dir.exists() {
-        return Ok(());
+        return Ok(created);
     }
 
     for (entry, path) in get_entries(dir, ignored_files.clone()) {
@@ -151,8 +175,10 @@ fn update_from_dir(
                 target_path.display()
             );
         }
+
+        created.push(target_path);
     }
-    Ok(())
+    Ok(created)
 }
 
 fn backup_from_dir(
@@ -281,5 +307,50 @@ fn execute_script(script: String, profile_path: &str) -> Result<String, String> 
         Ok(format!("Executed script {}", &script))
     } else {
         Err(format!("script exited with status: {}", status))
+    }
+}
+
+/// Symlinks under `config_dir` that point into `profiles_path` but were not
+/// created by the current switch. Real files are never touched.
+fn find_orphans(
+    config_dir: &Path,
+    profiles_path: &Path,
+    expected: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(config_dir) // does not follow symlinks by default
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.path_is_symlink())
+        .map(|e| e.into_path())
+        .filter(|p| !expected.contains(p))
+        .filter(|p| matches!(fs::read_link(p), Ok(t) if t.starts_with(profiles_path)))
+        // dotswitch only links files, so a symlinked directory was made by hand
+        .filter(|p| !fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false))
+        .collect()
+}
+
+fn remove_orphans(
+    config_dir: &Path,
+    profiles_path: &Path,
+    expected: &HashSet<PathBuf>,
+    verbose: bool,
+) {
+    for orphan in find_orphans(config_dir, profiles_path, expected) {
+        match fs::remove_file(&orphan) {
+            Ok(()) => {
+                if verbose {
+                    println!("Removed orphan symlink: {}", orphan.display());
+                }
+                // Prune parent directories that are now empty (remove_dir fails on non-empty ones)
+                let mut parent = orphan.parent();
+                while let Some(dir) = parent {
+                    if dir == config_dir || fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    parent = dir.parent();
+                }
+            }
+            Err(e) => eprintln!("Failed to remove {}: {e}", orphan.display()),
+        }
     }
 }
