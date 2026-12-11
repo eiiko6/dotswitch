@@ -57,7 +57,7 @@ pub fn proceed(
             );
 
             for script in config.global_scripts {
-                match execute_script(script, &base.to_string_lossy()) {
+                match execute_script(script, &base.to_string_lossy(), verbose) {
                     Ok(s) => {
                         if verbose {
                             println!("{s}");
@@ -72,7 +72,7 @@ pub fn proceed(
 
             for script in config.per_profile_scripts {
                 let script = format!("{}/{script}", base.to_string_lossy());
-                match execute_script(script, &base.to_string_lossy()) {
+                match execute_script(script, &base.to_string_lossy(), verbose) {
                     Ok(s) => {
                         if verbose {
                             println!("{s}");
@@ -130,11 +130,17 @@ pub fn proceed(
 
             for script in config.global_scripts {
                 println!("Would run global executable: {script}");
+                if verbose {
+                    print_script_contents(&script);
+                }
             }
 
             for script in config.per_profile_scripts {
                 let script = format!("{}/{script}", base.to_string_lossy());
                 println!("Would run profile executable: {script}");
+                if verbose {
+                    print_script_contents(&script);
+                }
             }
         }
     }
@@ -285,13 +291,17 @@ fn ensure_exists(module_path: PathBuf) -> io::Result<()> {
     }
 }
 
-fn execute_script(script: String, profile_path: &str) -> Result<String, String> {
+fn execute_script(script: String, profile_path: &str, _verbose: bool) -> Result<String, String> {
     let script = match expand_tilde(script.as_str()) {
         Ok(s) => s,
         Err(e) => {
             return Err(e.to_string());
         }
     };
+
+    // if verbose {
+    //     print_script_contents(&script);
+    // }
 
     let status = match Command::new(&script)
         .env("profile_path", profile_path)
@@ -352,5 +362,24 @@ fn remove_orphans(
             }
             Err(e) => eprintln!("Failed to remove {}: {e}", orphan.display()),
         }
+    }
+}
+
+fn print_script_contents(script: &str) {
+    let path = match expand_tilde(script) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Could not expand script path {script}: {e}");
+            return;
+        }
+    };
+
+    match fs::read_to_string(&path) {
+        Ok(content) => {
+            println!("----- {path} -----");
+            println!("{}", content.trim_end());
+            println!("----- end {path} -----");
+        }
+        Err(e) => eprintln!("Could not read contents of {path}: {e}"),
     }
 }
